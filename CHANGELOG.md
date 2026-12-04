@@ -5,6 +5,13 @@ All notable changes to Slipstream are recorded here. This project follows
 
 ## [Unreleased]
 
+### Security
+
+- **The release binaries are built with go1.26.11.** go1.26.10 has GO-2026-6859: a race between
+  `http.MaxBytesReader` and the response headers can crash an HTTP/1 server. `panel-api` serves
+  HTTP/1 and wraps request bodies in `MaxBytesReader` for JSON and file uploads, so govulncheck
+  finds it reachable from `ListenAndServe` and `ServeTLS`.
+
 ### Added
 
 - **Per-site nginx rules that survive re-rendering.** Each site's HTTPS vhost now includes
