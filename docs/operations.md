@@ -81,6 +81,48 @@ Upgrading the OS packages underneath (nginx, PHP, MariaDB) is ordinary `apt` wor
 upgrade, check that the version you use is still installed — Slipstream refuses to provision a site
 against a PHP version with no FPM binary, and will tell you which versions are available.
 
+### Moving PHP to packages.sury.org
+
+Ubuntu 24.04 servers installed with v0.2.5 or earlier get PHP from `ppa:ondrej/php`, which stopped
+publishing 24.04 builds on 20 November 2026. They are missing the PHP security fixes released since.
+Updating the panel does not change this. Check with:
+
+```bash
+apt-cache policy php8.4-fpm    # a ppa.launchpadcontent.net line means the old source
+```
+
+As root, take a snapshot of the server first, then:
+
+```bash
+curl -fsSLo /tmp/sury-key.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+dpkg -i /tmp/sury-key.deb && rm /tmp/sury-key.deb
+
+cat > /etc/apt/sources.list.d/php.sources <<'EOF'
+Types: deb
+URIs: https://packages.sury.org/php/
+Suites: noble
+Components: main
+Signed-By: /usr/share/keyrings/debsuryorg-archive-keyring.gpg
+EOF
+
+cat > /etc/apt/apt.conf.d/51slipstream-php <<'EOF'
+Unattended-Upgrade::Origins-Pattern {
+        "origin=deb.sury.org,codename=${distro_codename}";
+};
+EOF
+
+add-apt-repository -y --remove ppa:ondrej/php
+rm -f /etc/apt/apt.conf.d/51slipstream-php-ppa
+apt-get update
+unattended-upgrade -v
+```
+
+The last command installs the PHP update, and any Ubuntu security updates that are waiting, the same
+way the nightly run does. PHP-FPM restarts, which drops PHP requests in progress. Your `php.ini` and
+pool files are kept. Confirm with `php8.4 -v` and load a page from each site.
+
+Ubuntu 26.04 uses Ubuntu's own PHP and needs none of this.
+
 ## Drift
 
 ```bash

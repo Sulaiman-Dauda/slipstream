@@ -112,8 +112,25 @@ check "php$PHPV-fpm runs the installed binary" \
 UU_ON=""; eval "$(apt-config shell UU_ON APT::Periodic::Unattended-Upgrade)"
 check "unattended-upgrades switched on" "$UU_ON" "1"
 if dpkg-query -W -f '${Version}' "php$PHPV-fpm" 2>/dev/null | grep -q sury; then
-  check "unattended-upgrades covers ppa:ondrej/php" \
-    "$(apt-config dump Unattended-Upgrade::Origins-Pattern | grep -c LP-PPA-ondrej-php)" "1"
+  check "unattended-upgrades covers packages.sury.org" \
+    "$(apt-config dump Unattended-Upgrade::Origins-Pattern | grep -c 'origin=deb.sury.org')" "1"
+  # "No pending update" also passes when the repository itself has stopped, which is how
+  # ppa:ondrej/php missed December 2026's security fixes. Ask php.net what is current, and
+  # allow a week for packaging. Ubuntu's own PHP is skipped: it backports without renumbering.
+  PHP_HAVE="$(dpkg-query -W -f '${Version}' "php$PHPV-fpm" | sed 's/^[0-9]*://; s/[-+~].*//')"
+  PHP_WANT="$(curl -fsS -m 20 "https://www.php.net/releases/index.php?json&version=$PHPV" | python3 -c '
+import sys, json, datetime
+d = json.load(sys.stdin)
+age = (datetime.datetime.now() - datetime.datetime.strptime(d["date"], "%d %b %Y")).days
+print(d["version"], age)' 2>/dev/null)"
+  if [ -z "$PHP_WANT" ]; then
+    bad "php.net could not be asked for the current PHP $PHPV release"
+  else
+    read -r PHP_LATEST PHP_AGE <<<"$PHP_WANT"
+    PHP_STALE=no
+    [ "$PHP_AGE" -gt 7 ] && dpkg --compare-versions "$PHP_HAVE" lt "$PHP_LATEST" && PHP_STALE=yes
+    check "PHP $PHP_HAVE is not behind php.net ($PHP_LATEST, $PHP_AGE days old)" "$PHP_STALE" "no"
+  fi
 fi
 
 # ---- per-type: create -> active -> serves -> delete(async) -> teardown gone --

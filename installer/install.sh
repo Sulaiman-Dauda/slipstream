@@ -131,8 +131,8 @@ step "Checking the machine"
 
 source /etc/os-release || fail "cannot detect OS"
 case "$ID-$VERSION_ID" in
-  ubuntu-24.04) PHP_VERSION="8.4"; NEED_PHP_PPA=1 ;;  # 24.04 ships 8.3; 8.4 via ondrej PPA
-  ubuntu-26.04) PHP_VERSION="8.5"; NEED_PHP_PPA=0 ;;  # 26.04 ships 8.5 natively
+  ubuntu-24.04) PHP_VERSION="8.4"; NEED_PHP_REPO=1 ;;  # 24.04 ships 8.3; 8.4 from packages.sury.org
+  ubuntu-26.04) PHP_VERSION="8.5"; NEED_PHP_REPO=0 ;;  # 26.04 ships 8.5 natively
   *) fail "Slipstream supports Ubuntu 24.04 / 26.04 LTS only (found $PRETTY_NAME)" ;;
 esac
 [[ "$(uname -m)" == "x86_64" ]] || fail "Slipstream supports amd64 only for now"
@@ -169,15 +169,29 @@ if fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; th
   log "Another package manager is running (usually unattended-upgrades on a new server). Waiting for it."
 fi
 apt_get update -qq
-apt_get install -y -qq software-properties-common curl gnupg ca-certificates >/dev/null
-if [[ "$NEED_PHP_PPA" == "1" ]]; then
-  # The exit code is not trusted either way; the check below tests the outcome.
-  add-apt-repository -y ppa:ondrej/php || true
-  apt_get update -qq
+apt_get install -y -qq curl gnupg ca-certificates >/dev/null
+if [[ "$NEED_PHP_REPO" == "1" ]]; then
+  # packages.sury.org is the PHP packager's own repository. ppa:ondrej/php, used up to v0.2.5,
+  # comes from the same person but has had no Ubuntu 24.04 build since 20/11/2026, so it missed
+  # December's PHP security fixes. The key arrives as a package, which apt then keeps current.
+  # Failures here are not fatal on their own: the check below tests the outcome.
+  SURY_KEY="$(mktemp --suffix=.deb)"
+  if curl -fsSL --retry 3 -o "$SURY_KEY" https://packages.sury.org/debsuryorg-archive-keyring.deb \
+    && apt_get install -y -qq "$SURY_KEY" >/dev/null; then
+    cat > /etc/apt/sources.list.d/php.sources <<EOF
+Types: deb
+URIs: https://packages.sury.org/php/
+Suites: ${VERSION_CODENAME}
+Components: main
+Signed-By: /usr/share/keyrings/debsuryorg-archive-keyring.gpg
+EOF
+  fi
+  rm -f "$SURY_KEY"
+  apt_get update -qq || true
 fi
 if ! apt-cache show "php${PHP_VERSION}-fpm" >/dev/null 2>&1; then
-  if [[ "$NEED_PHP_PPA" == "1" ]]; then
-    fail "PHP ${PHP_VERSION} is not available: adding ppa:ondrej/php failed. Check this server can reach api.launchpad.net and ppa.launchpadcontent.net"
+  if [[ "$NEED_PHP_REPO" == "1" ]]; then
+    fail "PHP ${PHP_VERSION} is not available: adding packages.sury.org failed. Check this server can reach https://packages.sury.org"
   fi
   fail "PHP ${PHP_VERSION} is not available from this server's apt sources"
 fi
@@ -191,15 +205,15 @@ apt_get install -y -qq \
   >/dev/null
 
 # Keep PHP patched after install. By default unattended-upgrades applies only Ubuntu's own
-# security pocket, so on 24.04, where PHP comes from ppa:ondrej/php, a critical PHP fix
-# (php2shell, October 2026) never arrived on its own. Allow the PPA as an origin. It also
+# security pocket, so on 24.04, where PHP comes from packages.sury.org, a critical PHP fix
+# (php2shell, October 2026) never arrived on its own. Allow that repository as an origin. It also
 # carries a few libraries PHP links against, which then update with it. The php-fpm package
 # restarts its service on upgrade, so the fix is live, not just on disk.
-if [[ "$NEED_PHP_PPA" == "1" ]]; then
-  cat > /etc/apt/apt.conf.d/51slipstream-php-ppa <<'EOF'
-// Managed by Slipstream: install PHP fixes from ppa:ondrej/php automatically.
+if [[ "$NEED_PHP_REPO" == "1" ]]; then
+  cat > /etc/apt/apt.conf.d/51slipstream-php <<'EOF'
+// Managed by Slipstream: install PHP fixes from packages.sury.org automatically.
 Unattended-Upgrade::Origins-Pattern {
-        "origin=LP-PPA-ondrej-php,codename=${distro_codename}";
+        "origin=deb.sury.org,codename=${distro_codename}";
 };
 EOF
 fi

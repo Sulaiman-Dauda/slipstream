@@ -11,6 +11,13 @@ All notable changes to Slipstream are recorded here. This project follows
   `http.MaxBytesReader` and the response headers can crash an HTTP/1 server. `panel-api` serves
   HTTP/1 and wraps request bodies in `MaxBytesReader` for JSON and file uploads, so govulncheck
   finds it reachable from `ListenAndServe` and `ServeTLS`.
+- **PHP on Ubuntu 24.04 now comes from `packages.sury.org`.** `ppa:ondrej/php` has had no 24.04
+  build since 20 November 2026 and still offers PHP 8.4.28, so December's PHP security fixes never
+  reached servers using it, automatic updates or not. The new source is the same packager's own
+  repository and carries 8.4.29. New installs use it; servers installed earlier need the commands
+  under "Moving PHP to packages.sury.org" in `docs/operations.md`, because a panel update does not
+  touch apt. Ubuntu 26.04 uses Ubuntu's own PHP and is not affected. `scripts/e2e-verify.sh` now
+  compares PHP with php.net, since "no update pending" also passes when a repository has stopped.
 
 ### Added
 
