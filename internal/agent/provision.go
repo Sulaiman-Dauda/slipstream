@@ -314,7 +314,7 @@ func (a *Agent) renderSite(ctx context.Context, site state.Site) ([]rpc.ManagedF
 	// never replace it. So changed config starts from an empty cache. The site is
 	// already serving correctly, so a failure here is logged, not fatal.
 	if configChanged && in.Policy.Enabled {
-		if _, err := velocity.PurgeAll(in.CacheDir); err != nil {
+		if _, err := a.purge(in.CacheDir, nil); err != nil {
 			a.Log.Error("page cache purge after config change failed", "site", site.Domain, "err", err)
 		}
 	}

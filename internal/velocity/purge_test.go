@@ -1,9 +1,11 @@
 package velocity
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/state"
 )
@@ -118,5 +120,88 @@ func TestPolicyBypassRules(t *testing.T) {
 	site.Config.CacheEnabled = false
 	if PolicyFor(site).Enabled {
 		t.Error("disabled cache must yield disabled policy")
+	}
+}
+
+// A page nginx keeps serving stale is only bounded by its age on disk.
+func TestRemoveOlderThan(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, "a", "bc", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("page"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	old, fresh := write("old", 2*time.Hour), write("fresh", 30*time.Minute)
+	if n, err := RemoveOlderThan(dir, time.Hour); err != nil || n != 1 {
+		t.Fatalf("removed %d, err %v; want 1", n, err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("the old page is still there")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("the fresh page was removed")
+	}
+	if _, err := RemoveOlderThan(filepath.Join(dir, "missing"), time.Hour); err != nil {
+		t.Errorf("a site with no cache yet: %v", err)
+	}
+}
+
+// A site not re-rendered since the upgrade still stores under the old key.
+func TestPurgeURLsRemovesUnversionedKeys(t *testing.T) {
+	dir := t.TempDir()
+	p := CacheFilePath(dir, "httpsGETexample.com/a/.gz")
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := PurgeURLs(dir, []string{"https://example.com/a/"}); err != nil || n != 1 {
+		t.Fatalf("removed %d, err %v; want 1", n, err)
+	}
+}
+
+// nginx's user owns the folders inside the cache, and the sweep runs as root.
+func TestRemoveOlderThanDoesNotFollowSymlinks(t *testing.T) {
+	outside, dir := t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	if err := os.WriteFile(victim, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	os.Chtimes(victim, old, old)
+	folder := filepath.Join(dir, "a")
+	os.Mkdir(folder, 0o755)
+	for i := range 3000 {
+		os.WriteFile(filepath.Join(folder, fmt.Sprintf("%05d", i)), nil, 0o600)
+		os.Chtimes(filepath.Join(folder, fmt.Sprintf("%05d", i)), old, old)
+	}
+	// Named to be visited last, so the swap below lands while the walk is inside.
+	os.WriteFile(filepath.Join(folder, "victim"), nil, 0o600)
+	os.Chtimes(filepath.Join(folder, "victim"), old, old)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := os.Stat(filepath.Join(folder, "00000")); os.IsNotExist(err) {
+				break
+			}
+		}
+		os.Rename(folder, filepath.Join(dir, "moved"))
+		os.Symlink(outside, folder)
+	}()
+	RemoveOlderThan(dir, time.Hour)
+	<-done
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatal("the sweep deleted a file outside the cache")
 	}
 }

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
@@ -60,6 +62,7 @@ func (s *Server) collectMetricSample() {
 // pass, which never runs on a server with no ACME email.
 func (s *Server) applyConfigAfterUpgrade() {
 	const key = "config_rendered_by"
+	siteKey := func(id int64) string { return fmt.Sprintf("%s_%d", key, id) }
 	if done, err := s.Store.GetSetting(key, ""); err != nil || done == version.Version {
 		return
 	}
@@ -72,23 +75,38 @@ func (s *Server) applyConfigAfterUpgrade() {
 	if err != nil {
 		return
 	}
-	// Recorded first: a site that cannot render must not make this repeat, and
-	// reload PHP-FPM and nginx for every other site, every five minutes.
-	if err := s.Store.SetSetting(key, version.Version); err != nil {
-		return
-	}
-	for _, site := range sites {
+	// Each site is recorded as it succeeds, so one that fails is tried again on
+	// the next tick without reloading PHP-FPM and nginx for the others.
+	failed := false
+	for _, listed := range sites {
+		if done, err := s.Store.GetSetting(siteKey(listed.ID), ""); err != nil || done == version.Version {
+			failed = failed || err != nil
+			continue
+		}
+		// Read again: the settings may have been changed while earlier sites rendered.
+		site, err := s.Store.GetSite(listed.ID)
+		if err != nil {
+			failed = failed || !errors.Is(err, state.ErrNotFound)
+			continue
+		}
 		if site.Status != state.SiteActive {
 			continue
 		}
 		var res rpc.ApplyResult
 		if err := s.Agent.Call(rpc.MethodApplySiteConfig, rpc.SiteRef{Site: site}, &res); err != nil {
-			s.Log.Error("re-render after upgrade failed", "site", site.Domain, "err", err)
+			s.Log.Error("re-render after upgrade failed, will retry", "site", site.Domain, "err", err)
+			failed = true
 			continue
 		}
 		for _, f := range res.Files {
 			s.Store.RecordManagedFile(f.Path, f.SHA256)
 		}
+		if err := s.Store.SetSetting(siteKey(site.ID), version.Version); err != nil {
+			failed = true
+		}
+	}
+	if !failed {
+		s.Store.SetSetting(key, version.Version)
 	}
 }
 

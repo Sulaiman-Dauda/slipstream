@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"github.com/slipstream-panel/slipstream/internal/velocity"
 	"net/http"
+	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/state"
@@ -168,6 +170,9 @@ func (s *Server) handleWarmCache(w http.ResponseWriter, r *http.Request) {
 // promote/purge). Errors are swallowed — warming is best-effort.
 func (s *Server) warmInBackground(site state.Site) {
 	go func() {
+		// The purge before this runs twice, and the second would empty what was
+		// warmed in between.
+		time.Sleep(velocity.RepeatPurgeAfter + time.Second)
 		var res rpc.WarmResult
 		s.Agent.Call(rpc.MethodWarmCache, rpc.WarmParams{Site: site}, &res)
 	}()

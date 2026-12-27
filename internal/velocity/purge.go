@@ -4,10 +4,12 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Nginx cache entries are files named by the MD5 of the cache key, laid out
@@ -20,10 +22,15 @@ import (
 // one every browser gets. A purge must remove each of them.
 var Encodings = []string{"", ".gz"}
 
+const keyVersion = "v2"
+
 // CacheKey builds the cache key matching the rendered fastcgi_cache_key
-// "$scheme$request_method$host$request_uri$slip_enc".
+// "v2$scheme$request_method$host$request_uri$slip_enc". The version keeps
+// apart pages stored under older rules: during an upgrade nginx's outgoing
+// workers can still store one after the cache was emptied. Raise it whenever the
+// rules for what may be stored get stricter.
 func CacheKey(scheme, method, host, requestURI, encoding string) string {
-	return scheme + method + host + requestURI + encoding
+	return keyVersion + scheme + method + host + requestURI + encoding
 }
 
 // CacheFilePath returns the on-disk path of a cache entry for the given key
@@ -36,8 +43,14 @@ func CacheFilePath(cacheDir, key string) string {
 	return filepath.Join(cacheDir, l1, l2, h)
 }
 
+// RepeatPurgeAfter is how long after a purge the same purge runs again. A page
+// PHP was already building when the content changed is stored after the first
+// one, and would stay for its full TTL. WordPress also announces a changed post
+// before it saves the fields, such as a price, that go with it.
+const RepeatPurgeAfter = 5 * time.Second
+
 // PurgeURLs removes the cache entries for the given absolute URLs (plain and
-// gzip copies, under both http and https). It
+// gzip copies, GET and HEAD, under both http and https). It
 // returns how many entries existed and were removed.
 func PurgeURLs(cacheDir string, urls []string) (int, error) {
 	removed := 0
@@ -50,12 +63,18 @@ func PurgeURLs(cacheDir string, urls []string) (int, error) {
 		// Purge both schemes: the cache key includes $scheme and a site can
 		// be warmed on either during redirects.
 		for _, scheme := range []string{"https", "http"} {
-			for _, enc := range Encodings {
-				p := CacheFilePath(cacheDir, CacheKey(scheme, "GET", u.Host, requestURI, enc))
-				if err := os.Remove(p); err == nil {
-					removed++
-				} else if !os.IsNotExist(err) {
-					return removed, fmt.Errorf("purge %s: %w", raw, err)
+			for _, method := range []string{"GET", "HEAD"} {
+				for _, enc := range Encodings {
+					key := CacheKey(scheme, method, u.Host, requestURI, enc)
+					// Without the version too: a site not yet re-rendered after an
+					// upgrade still stores under the key v0.2.5 used.
+					for _, k := range []string{key, strings.TrimPrefix(key, keyVersion)} {
+						if err := os.Remove(CacheFilePath(cacheDir, k)); err == nil {
+							removed++
+						} else if !os.IsNotExist(err) {
+							return removed, fmt.Errorf("purge %s: %w", raw, err)
+						}
+					}
 				}
 			}
 		}
@@ -88,6 +107,44 @@ func PurgeAll(cacheDir string) (int, error) {
 		}
 	}
 	return removed, nil
+}
+
+// RemoveOlderThan deletes cache entries stored more than maxAge ago and returns
+// how many. nginx serves an expired page while it fetches a new one, and if the
+// new one may not be stored the old one stays, however long it keeps being
+// visited. This is what bounds that.
+//
+// It runs as root in directories nginx's own user can write to, so everything
+// goes through os.Root: a folder swapped for a symlink cannot lead it outside.
+func RemoveOlderThan(cacheDir string, maxAge time.Duration) (int, error) {
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	root, err := os.OpenRoot(cacheDir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			// nginx removes entries while this walks, so a missing one is normal.
+			if err == nil || os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		if root.Remove(p) == nil {
+			removed++
+		}
+		return nil
+	})
+	return removed, err
 }
 
 // SanitizeCacheDirName converts a domain into a safe cache directory name.

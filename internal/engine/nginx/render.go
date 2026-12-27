@@ -62,9 +62,12 @@ type siteVars struct {
 	SkipVar     string
 	NoStoreVar  string
 	VaryVar     string
+	EncodingVar string
+	VisitorVar  string
 	ServerNames string
 	InactiveSec int
 	IsPHP       bool
+	IsWordPress bool
 	IsProxy     bool
 	IsStatic    bool
 	CookieRe    string
@@ -95,9 +98,12 @@ func (r Renderer) SiteFiles(in engine.Input) (map[string]string, error) {
 		SkipVar:     fmt.Sprintf("$slip_skip_%d", site.ID),
 		NoStoreVar:  fmt.Sprintf("$slip_nostore_%d", site.ID),
 		VaryVar:     fmt.Sprintf("$slip_vary_%d", site.ID),
+		EncodingVar: fmt.Sprintf("$slip_accept_%d", site.ID),
+		VisitorVar:  fmt.Sprintf("$slip_visitor_%d", site.ID),
 		ServerNames: strings.Join(append([]string{site.Domain}, site.Aliases...), " "),
 		InactiveSec: in.Policy.TTLSec + in.Policy.StaleSec,
 		IsPHP:       in.PHPSocket != "" && site.Type != state.SiteProxy && site.Type != state.SiteStatic,
+		IsWordPress: site.Type == state.SiteWordPress || site.Type == state.SiteWooCommerce,
 		IsProxy:     site.Type == state.SiteProxy,
 		IsStatic:    site.Type == state.SiteStatic,
 	}
@@ -204,12 +210,14 @@ var zoneTmpl = template.Must(template.New("zone").Parse(
 fastcgi_cache_path {{.CacheDir}} levels=1:2 keys_zone={{.ZoneName}}:{{.Policy.ZoneSizeMB}}m
                    max_size={{.Policy.MaxSizeMB}}m inactive={{.InactiveSec}}s use_temp_path=off;
 
-# Pages the application marks as not for sharing are never stored. 404s are the
-# exception: WordPress marks every one no-store, and holding them for a minute is
-# what stops a scanner's thousand missing URLs each starting PHP.
+# Pages the application marks as not for sharing are never stored.
 map "$upstream_status:$upstream_http_cache_control" {{.NoStoreVar}} {
     default 0;
+{{- if .IsWordPress}}
+    # WordPress marks every 404 no-store, and holding them for a minute is what
+    # stops a scanner's thousand missing URLs each starting PHP.
     "~^404:" 0;
+{{- end}}
     "~*[:,\s](no-store|no-cache|private)" 1;
 }
 
@@ -220,6 +228,25 @@ map $upstream_http_vary {{.VaryVar}} {
     "" 0;
     "~*^(\s*accept-encoding\s*,?)+$" 0;
 }
+
+# PHP is offered gzip or nothing, to match the two copies the key separates. A
+# client asking for deflate would otherwise have it stored as the plain copy.
+map $http_accept_encoding {{.EncodingVar}} {
+    default "";
+    "~*gzip" gzip;
+}
+{{- if not .IsWordPress}}
+
+# Slipstream knows WordPress's login cookies but not this application's, so any
+# cookie marks a visitor whose pages may be personal, apart from the analytics
+# ones that scripts set in the browser and PHP does not read. Names are matched
+# whole: "_ga" as a prefix would also let a login cookie called _gallery through.
+map $http_cookie {{.VisitorVar}} {
+    default 1;
+    "" 0;
+    "~^(?:(?:_ga|_ga_[A-Z0-9]+|_gat|_gat_gtag_UA_[0-9_]+|_gid|_gcl_(?:au|aw|dc|gb|gs|ag)|_fb[pc]|_cl[cs]k|_uet[sv]id|_hjSession(?:User)?_[0-9]+|__utm[abctvz])=[^;]*(?:;\s*|$))+$" 0;
+}
+{{- end}}
 `))
 
 // secHeaders is repeated into every location that defines an add_header of its
@@ -363,6 +390,14 @@ server {
     if ($query_string != "") {
         set {{.SkipVar}} 1;
     }
+    if ($http_authorization != "") {
+        set {{.SkipVar}} 1;
+    }
+{{- if not .IsWordPress}}
+    if ({{.VisitorVar}}) {
+        set {{.SkipVar}} 1;
+    }
+{{- end}}
 {{- if .CookieRe}}
     if ($http_cookie ~* "{{.CookieRe}}") {
         set {{.SkipVar}} 1;
@@ -391,15 +426,23 @@ server {
         # produces is stored and served as-is — cache hits skip per-request
         # compression entirely.
         fastcgi_cache {{.ZoneName}};
-        fastcgi_cache_key "$scheme$request_method$host$request_uri$slip_enc";
+        fastcgi_cache_key "v2$scheme$request_method$host$request_uri$slip_enc";
+        fastcgi_param HTTP_ACCEPT_ENCODING {{.EncodingVar}};
+        # The open-file cache keeps a purged page's deleted file open, and serves
+        # it, for up to a minute. It is for static assets only.
+        open_file_cache off;
         fastcgi_cache_valid 200 301 {{.Policy.TTLSec}}s;
         fastcgi_cache_valid 404 60s;
         fastcgi_cache_methods GET HEAD;
         fastcgi_cache_bypass {{.SkipVar}};
         fastcgi_no_cache {{.SkipVar}} {{.NoStoreVar}} {{.VaryVar}};
-        # Request coalescing: one regeneration per URL, others wait briefly.
+{{- if .IsWordPress}}
+        # Request coalescing: one regeneration per URL, others wait briefly. Only
+        # where most pages can be stored: when one cannot, the lock hands visitors
+        # to PHP one at a time instead.
         fastcgi_cache_lock on;
         fastcgi_cache_lock_timeout {{.Policy.LockTimeoutSec}}s;
+{{- end}}
         # Stale-while-revalidate and stale-if-error.
         fastcgi_cache_use_stale updating error timeout invalid_header http_500 http_503;
         fastcgi_cache_background_update on;

@@ -54,6 +54,7 @@ Environment:
 	srv := rpc.NewServer(token, logger)
 	srv.SocketGroup = env("SLIPSTREAM_SOCKET_GROUP", "slipstream")
 	a.RegisterAll(srv)
+	go a.SweepCaches()
 
 	logger.Info("panel-agent listening", "socket", socket, "version", version.Version)
 	if err := srv.ListenAndServe(socket); err != nil {

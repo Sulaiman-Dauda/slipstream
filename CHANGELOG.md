@@ -11,12 +11,18 @@ All notable changes to Slipstream are recorded here. This project follows
   `http.MaxBytesReader` and the response headers can crash an HTTP/1 server. `panel-api` serves
   HTTP/1 and wraps request bodies in `MaxBytesReader` for JSON and file uploads, so govulncheck
   finds it reachable from `ListenAndServe` and `ServeTLS`.
-- **The page cache no longer stores responses that set a cookie or are marked private.** nginx was
-  told to ignore `Set-Cookie` and `Cache-Control`, so if a plugin set a cookie on a page anyone can
-  open, the first visitor's cookie was stored with the page and sent to everyone after them until it
-  expired. A page sent with `no-store` or `private` was shared the same way. Neither is stored now.
-  A site where a plugin sets a cookie on every page will see fewer cache hits; `docs/caching.md`
-  says how to find it.
+- **The page cache could give one visitor's session to another.** nginx was told to ignore `Set-Cookie`
+  and `Cache-Control`, and only WordPress cookies made a request skip the cache. On a Laravel site the
+  first visitor's session cookie was stored with the page, so if they were logged in, the next person
+  to open it was logged in as them. On a PHP site with a login, a logged-in page could be shown to
+  others. WordPress and WooCommerce were affected only where a plugin set a cookie or showed personal
+  content on a page anyone can open. Responses that set a cookie or are marked `no-store`, `no-cache`
+  or `private` are no longer stored (WordPress 404s, which are all marked so, are still held for 60
+  seconds), requests with an `Authorization` header skip the cache, and so does any visitor with a
+  cookie on PHP and Laravel sites, common analytics cookies apart. **On Laravel and PHP sites with a
+  login, sign every user out after updating**, because a session shared earlier stays valid. A site
+  where every page sets a cookie will no longer be cached; `docs/caching.md` says how to find the
+  cause.
 
 ### Added
 
@@ -31,14 +37,17 @@ All notable changes to Slipstream are recorded here. This project follows
 
 ### Fixed
 
-- **Editing a page now clears the copy browsers are served.** A purge of specific URLs removed only
-  the uncompressed copy, but every browser gets the gzip one, so an edited post or product kept
-  showing its old content until the cache expired: 5 minutes on Commerce, 10 on Balanced, a day on
-  Maximum. nginx also kept a separate copy per browser type, which no purge could find. There is now
-  one gzip copy per page, and a purge removes it. Warmed pages are served to browsers too.
+- **Editing a page now clears the copy browsers are served.** A purge of specific URLs removed only the
+  uncompressed copy, but every browser gets the gzip one, so an edited post or product kept showing its
+  old content until the cache expired: 5 minutes on Commerce, 10 on Balanced, a day on Maximum. nginx
+  also kept a separate copy per browser type, which no purge could find. A busy page also stayed up for
+  a minute after a purge, because nginx kept its deleted file open. There is now one gzip copy per
+  page, and a purge removes it at once and again 5 seconds later, for a page that was still being
+  built. Warmed pages are served to browsers too.
 - **A panel upgrade now applies its nginx and PHP-FPM changes.** Sites were re-rendered only by the
   12-hourly certificate check, or never if no certificate email was set. The panel now re-renders
-  each active site once after an upgrade, and empties a site's page cache if its config changed.
+  each active site once after an upgrade, tries again if one fails, and empties a site's
+  page cache if its config changed.
 - **A rejected nginx configuration no longer reaches PHP-FPM.** A re-render used to reload the
   site's PHP-FPM pool before running `nginx -t`, so when nginx rejected the change the pool file was
   rolled back on disk but FPM was left running the abandoned one. The test now runs before any

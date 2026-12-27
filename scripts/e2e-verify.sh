@@ -206,16 +206,25 @@ if [ "$st" = active ]; then
   check "cache purge accepted" "$pg" "200"
   # A purge of one URL must clear the gzip copy, whichever browser stored it.
   fsget() { curl -sk --resolve "$FS:443:127.0.0.1" -H "Accept-Encoding: $1" -D - -o /dev/null "https://$FS/$2" | grep -io 'x-slipstream-cache: [A-Z]*' | awk '{print $2}'; }
-  fsget "gzip, deflate, br" >/dev/null; fsget "gzip, deflate, br, zstd" >/dev/null
+  fsget "gzip, deflate, br" >/dev/null
   check "one gzip copy serves every browser" "$(fsget "gzip, deflate, br, zstd")" "HIT"
+  # Several hits first: nginx used to hold a busy page's deleted file open.
+  for _ in 1 2 3 4; do fsget "gzip, deflate, br" >/dev/null; done
   c -o /dev/null -X POST "$PANEL/api/sites/$FID/purge" -H 'Content-Type: application/json' -d "{\"urls\":[\"https://$FS/\"]}"
   check "URL purge clears the browser copy" "$(fsget "gzip, deflate, br")" "MISS"
-  # A page that sets a cookie must never come from the cache.
-  printf '<?php setcookie("e2e", bin2hex(random_bytes(4))); echo "ok";' > "/srv/sites/$FS/current/slip-e2e-cookie.php"
-  chown "$SU:$SU" "/srv/sites/$FS/current/slip-e2e-cookie.php"
-  fsget gzip slip-e2e-cookie.php >/dev/null
+  # A page that sets a cookie or says no-store must never come from the cache,
+  # and an ordinary one beside them must.
+  SU=$(site_get "$FID" | jqget "['system_user']")
+  SR="/srv/sites/$FS/current"
+  printf '<?php setcookie("e2e", bin2hex(random_bytes(4))); echo "ok";' > "$SR/slip-e2e-cookie.php"
+  printf '<?php header("Cache-Control: no-store"); echo "ok";' > "$SR/slip-e2e-nostore.php"
+  printf '<?php echo "ok";' > "$SR/slip-e2e-public.php"
+  chown "$SU:$SU" "$SR"/slip-e2e-{cookie,nostore,public}.php
+  for p in cookie nostore public; do fsget gzip "slip-e2e-$p.php" >/dev/null; done
   check "a page that sets a cookie is not cached" "$(fsget gzip slip-e2e-cookie.php)" "MISS"
-  rm -f "/srv/sites/$FS/current/slip-e2e-cookie.php"
+  check "a no-store page is not cached" "$(fsget gzip slip-e2e-nostore.php)" "MISS"
+  check "an ordinary page is cached" "$(fsget gzip slip-e2e-public.php)" "HIT"
+  rm -f "$SR"/slip-e2e-{cookie,nostore,public}.php
   # ---- Block theme: a site-wide template object must purge the whole site.
   # Editing a header, footer, global style or navigation in the Site Editor
   # used to purge only the homepage and the feed, because those posts have no
