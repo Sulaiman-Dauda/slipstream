@@ -60,6 +60,8 @@ type siteVars struct {
 	engine.Input
 	ZoneName    string
 	SkipVar     string
+	NoStoreVar  string
+	VaryVar     string
 	ServerNames string
 	InactiveSec int
 	IsPHP       bool
@@ -91,6 +93,8 @@ func (r Renderer) SiteFiles(in engine.Input) (map[string]string, error) {
 		Input:       in,
 		ZoneName:    fmt.Sprintf("slip_%d", site.ID),
 		SkipVar:     fmt.Sprintf("$slip_skip_%d", site.ID),
+		NoStoreVar:  fmt.Sprintf("$slip_nostore_%d", site.ID),
+		VaryVar:     fmt.Sprintf("$slip_vary_%d", site.ID),
 		ServerNames: strings.Join(append([]string{site.Domain}, site.Aliases...), " "),
 		InactiveSec: in.Policy.TTLSec + in.Policy.StaleSec,
 		IsPHP:       in.PHPSocket != "" && site.Type != state.SiteProxy && site.Type != state.SiteStatic,
@@ -199,6 +203,23 @@ var zoneTmpl = template.Must(template.New("zone").Parse(
 	`# Managed by Slipstream — Velocity Engine cache zone for {{.Site.Domain}} (site {{.Site.ID}}).
 fastcgi_cache_path {{.CacheDir}} levels=1:2 keys_zone={{.ZoneName}}:{{.Policy.ZoneSizeMB}}m
                    max_size={{.Policy.MaxSizeMB}}m inactive={{.InactiveSec}}s use_temp_path=off;
+
+# Pages the application marks as not for sharing are never stored. 404s are the
+# exception: WordPress marks every one no-store, and holding them for a minute is
+# what stops a scanner's thousand missing URLs each starting PHP.
+map "$upstream_status:$upstream_http_cache_control" {{.NoStoreVar}} {
+    default 0;
+    "~^404:" 0;
+    "~*[:,\s](no-store|no-cache|private)" 1;
+}
+
+# Vary is ignored below, because the cache key already separates gzip from plain.
+# A page that varies on anything else (a cookie, the user agent) is not stored.
+map $upstream_http_vary {{.VaryVar}} {
+    default 1;
+    "" 0;
+    "~*^(\s*accept-encoding\s*,?)+$" 0;
+}
 `))
 
 // secHeaders is repeated into every location that defines an add_header of its
@@ -375,14 +396,22 @@ server {
         fastcgi_cache_valid 404 60s;
         fastcgi_cache_methods GET HEAD;
         fastcgi_cache_bypass {{.SkipVar}};
-        fastcgi_no_cache {{.SkipVar}};
+        fastcgi_no_cache {{.SkipVar}} {{.NoStoreVar}} {{.VaryVar}};
         # Request coalescing: one regeneration per URL, others wait briefly.
         fastcgi_cache_lock on;
         fastcgi_cache_lock_timeout {{.Policy.LockTimeoutSec}}s;
         # Stale-while-revalidate and stale-if-error.
         fastcgi_cache_use_stale updating error timeout invalid_header http_500 http_503;
         fastcgi_cache_background_update on;
-        fastcgi_ignore_headers Cache-Control Expires Set-Cookie;
+        # How long a page is kept is Slipstream's decision, so those two headers
+        # are ignored. Set-Cookie must NOT be: nginx then refuses to store a
+        # response that sets one, and storing it would hand one visitor's cookie
+        # to everyone after them.
+        #
+        # Vary is ignored because PHP's compression sends "Vary: Accept-Encoding",
+        # and nginx would then keep a hidden copy per Accept-Encoding string: one
+        # for Chrome, another for Safari, none of which a purge can find.
+        fastcgi_ignore_headers Cache-Control Expires Vary;
         add_header X-Slipstream-Cache $upstream_cache_status always;
 {{- end}}
 {{- template "sec" .}}

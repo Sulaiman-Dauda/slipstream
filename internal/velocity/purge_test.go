@@ -10,7 +10,7 @@ import (
 
 func TestCacheFilePathLayout(t *testing.T) {
 	// levels=1:2 → …/<last-1-char>/<prev-2-chars>/<md5hex>
-	key := CacheKey("https", "GET", "example.com", "/hello/")
+	key := CacheKey("https", "GET", "example.com", "/hello/", "")
 	p := CacheFilePath("/var/cache/slipstream/example.com", key)
 
 	dir1 := filepath.Base(filepath.Dir(filepath.Dir(p)))
@@ -30,7 +30,7 @@ func TestCacheFilePathLayout(t *testing.T) {
 func TestPurgeURLs(t *testing.T) {
 	dir := t.TempDir()
 	url := "https://example.com/2026/07/big-post/"
-	p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/2026/07/big-post/"))
+	p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/2026/07/big-post/", ""))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +60,29 @@ func TestPurgeURLs(t *testing.T) {
 	}
 }
 
+// Browsers all send Accept-Encoding: gzip, so the copy they are served is the
+// ".gz" one. A purge that misses it leaves the old page up for every visitor.
+func TestPurgeURLsRemovesEveryEncoding(t *testing.T) {
+	dir := t.TempDir()
+	for _, enc := range Encodings {
+		p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/product/", enc))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("old price"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := PurgeURLs(dir, []string{"https://example.com/product/"})
+	if err != nil || removed != 2 {
+		t.Fatalf("removed = %d, err = %v; want both the plain and the gzip copy gone", removed, err)
+	}
+}
+
 func TestPurgeAll(t *testing.T) {
 	dir := t.TempDir()
 	for _, uri := range []string{"/a/", "/b/", "/c/"} {
-		p := CacheFilePath(dir, CacheKey("https", "GET", "x.com", uri))
+		p := CacheFilePath(dir, CacheKey("https", "GET", "x.com", uri, ""))
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte("x"), 0o644)
 	}

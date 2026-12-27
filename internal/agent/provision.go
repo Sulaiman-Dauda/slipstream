@@ -231,9 +231,13 @@ func (a *Agent) renderSite(ctx context.Context, site state.Site) ([]rpc.ManagedF
 	}
 
 	var managed []rpc.ManagedFile
+	configChanged := false
 	for path, content := range files {
 		old, readErr := os.ReadFile(path)
 		priors[path] = prior{content: old, existed: readErr == nil}
+		if readErr == nil && string(old) != content {
+			configChanged = true
+		}
 		mf, err := writeManaged(path, content, 0o644)
 		if err != nil {
 			rollback()
@@ -304,6 +308,15 @@ func (a *Agent) renderSite(ctx context.Context, site state.Site) ([]rpc.ManagedF
 	if err := a.reloadNginx(); err != nil {
 		rollback()
 		return nil, err
+	}
+	// Pages stored under the previous rules may be ones the new rules refuse to
+	// store, and nginx keeps serving such a page stale because its refresh can
+	// never replace it. So changed config starts from an empty cache. The site is
+	// already serving correctly, so a failure here is logged, not fatal.
+	if configChanged && in.Policy.Enabled {
+		if _, err := velocity.PurgeAll(in.CacheDir); err != nil {
+			a.Log.Error("page cache purge after config change failed", "site", site.Domain, "err", err)
+		}
 	}
 	// The connector is a panel-owned file like any rendered config, so drift
 	// must cover it -- a site whose connector was removed by a deploy or a

@@ -6,6 +6,7 @@ import (
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/state"
+	"github.com/slipstream-panel/slipstream/internal/version"
 )
 
 // StartScheduler runs the panel's background maintenance loop: scheduled
@@ -37,6 +38,7 @@ func (s *Server) runSchedulerTick() {
 	}()
 	s.Store.PurgeExpiredAdminerSessions()
 	s.collectMetricSample()
+	s.applyConfigAfterUpgrade()
 	s.runScheduledBackups()
 	s.renewCertificatesIfDue()
 }
@@ -50,6 +52,44 @@ func (s *Server) collectMetricSample() {
 		CPUHeadroomPct: res.CPUHeadroomPct, MemHeadroomPct: res.MemHeadroomPct,
 		DiskHeadroomPct: res.DiskHeadroomPct, Load1: res.Load1,
 	})
+}
+
+// applyConfigAfterUpgrade re-renders every active site once per panel version.
+// An upgrade swaps the binaries and nothing else, so a fix in the rendered
+// nginx or PHP-FPM config would otherwise wait for the 12-hourly certificate
+// pass, which never runs on a server with no ACME email.
+func (s *Server) applyConfigAfterUpgrade() {
+	const key = "config_rendered_by"
+	if done, err := s.Store.GetSetting(key, ""); err != nil || done == version.Version {
+		return
+	}
+	// The agent does the rendering, so wait until it runs the new version too.
+	var status rpc.SystemStatusResult
+	if err := s.Agent.Call(rpc.MethodSystemStatus, nil, &status); err != nil || status.AgentVersion != version.Version {
+		return
+	}
+	sites, err := s.Store.ListSites()
+	if err != nil {
+		return
+	}
+	// Recorded first: a site that cannot render must not make this repeat, and
+	// reload PHP-FPM and nginx for every other site, every five minutes.
+	if err := s.Store.SetSetting(key, version.Version); err != nil {
+		return
+	}
+	for _, site := range sites {
+		if site.Status != state.SiteActive {
+			continue
+		}
+		var res rpc.ApplyResult
+		if err := s.Agent.Call(rpc.MethodApplySiteConfig, rpc.SiteRef{Site: site}, &res); err != nil {
+			s.Log.Error("re-render after upgrade failed", "site", site.Domain, "err", err)
+			continue
+		}
+		for _, f := range res.Files {
+			s.Store.RecordManagedFile(f.Path, f.SHA256)
+		}
+	}
 }
 
 // dueInterval maps a policy schedule to a minimum spacing between backups.

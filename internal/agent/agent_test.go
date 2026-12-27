@@ -1098,3 +1098,40 @@ func TestRestartNginxRefusesBrokenConfig(t *testing.T) {
 		t.Errorf("expected systemctl restart nginx, got %v", run.calls)
 	}
 }
+
+// Changed config empties the page cache, because pages stored under the old
+// rules may be ones the new rules refuse. An unchanged re-render, which happens
+// every 12 hours, must leave the cache alone.
+func TestRerenderEmptiesCacheOnlyWhenConfigChanged(t *testing.T) {
+	a, _ := testAgent(t)
+	site := phpTestSite(a)
+	site.Config.CacheEnabled = true
+	if _, err := a.CreateSite(rpc.CreateSiteParams{Site: site}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	cached := cachePathForTest(filepath.Join(a.Paths.CacheRoot, site.Domain), "https://"+site.Domain+"/")
+	if err := os.MkdirAll(filepath.Dir(cached), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, []byte("page"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.ApplySiteConfig(rpc.SiteRef{Site: site}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cached); err != nil {
+		t.Errorf("unchanged re-render emptied the cache: %v", err)
+	}
+
+	vhost := filepath.Join(a.Paths.NginxSites, site.Domain+".conf")
+	if err := os.WriteFile(vhost, []byte("# rendered by an older version\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ApplySiteConfig(rpc.SiteRef{Site: site}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Errorf("page stored under the old rules survived: %v", err)
+	}
+}

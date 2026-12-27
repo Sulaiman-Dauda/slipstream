@@ -204,6 +204,18 @@ if [ "$st" = active ]; then
   # purge
   pg=$(c -o /dev/null -w '%{http_code}' -X POST "$PANEL/api/sites/$FID/purge")
   check "cache purge accepted" "$pg" "200"
+  # A purge of one URL must clear the gzip copy, whichever browser stored it.
+  fsget() { curl -sk --resolve "$FS:443:127.0.0.1" -H "Accept-Encoding: $1" -D - -o /dev/null "https://$FS/$2" | grep -io 'x-slipstream-cache: [A-Z]*' | awk '{print $2}'; }
+  fsget "gzip, deflate, br" >/dev/null; fsget "gzip, deflate, br, zstd" >/dev/null
+  check "one gzip copy serves every browser" "$(fsget "gzip, deflate, br, zstd")" "HIT"
+  c -o /dev/null -X POST "$PANEL/api/sites/$FID/purge" -H 'Content-Type: application/json' -d "{\"urls\":[\"https://$FS/\"]}"
+  check "URL purge clears the browser copy" "$(fsget "gzip, deflate, br")" "MISS"
+  # A page that sets a cookie must never come from the cache.
+  printf '<?php setcookie("e2e", bin2hex(random_bytes(4))); echo "ok";' > "/srv/sites/$FS/current/slip-e2e-cookie.php"
+  chown "$SU:$SU" "/srv/sites/$FS/current/slip-e2e-cookie.php"
+  fsget gzip slip-e2e-cookie.php >/dev/null
+  check "a page that sets a cookie is not cached" "$(fsget gzip slip-e2e-cookie.php)" "MISS"
+  rm -f "/srv/sites/$FS/current/slip-e2e-cookie.php"
   # ---- Block theme: a site-wide template object must purge the whole site.
   # Editing a header, footer, global style or navigation in the Site Editor
   # used to purge only the homepage and the feed, because those posts have no

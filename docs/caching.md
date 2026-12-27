@@ -23,6 +23,20 @@ A request bypasses the cache entirely if **any** of these is true:
 | a cart cookie is present | `woocommerce_cart_hash`, `woocommerce_items_in_cart`, `wp_woocommerce_session_` |
 | the path is dynamic | `/wp-admin`, `/wp-login.php`, `/wp-cron.php`, `/xmlrpc.php`, `/wp-json/`, `/feed`, `/cart`, `/checkout`, `/my-account`, `/addons`, `/wc-api` |
 
+A page is also never **stored** if PHP's response says it is not for sharing:
+
+| Response | Why |
+| --- | --- |
+| it sends `Set-Cookie` | storing it would give one visitor's cookie to everyone after them |
+| `Cache-Control` has `no-store`, `no-cache` or `private` | the application marked it as personal |
+| `Vary` names anything but `Accept-Encoding` | the page differs per visitor in a way the cache key does not cover |
+
+These show as `MISS` on every request. If a public page never becomes a `HIT`, look for a plugin
+setting a cookie on it: `curl -sI https://example.com/ | grep -i set-cookie`. A 404 is the exception
+to the `Cache-Control` row: WordPress marks them all `no-store`, and they are still held for 60
+seconds so a scanner cannot start PHP for every missing URL. The lifetime in `Cache-Control` and
+`Expires` is ignored; how long a page is kept is the profile's TTL.
+
 Check any URL:
 
 ```bash
@@ -67,6 +81,9 @@ Publishing or updating a post purges that post's permalink, the home page, its p
 the feed, each of its categories and tags, the author archive and the year/month archives. A new
 comment purges only that post. Switching theme, activating or deactivating a plugin, editing a menu
 or saving the customiser purges everything, because those can change any page.
+
+Each purge removes both the plain and the gzip copy of the page. Changing a site's cache settings, or
+upgrading to a version that renders its nginx config differently, empties that site's cache.
 
 Purge manually:
 

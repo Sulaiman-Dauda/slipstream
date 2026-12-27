@@ -15,10 +15,15 @@ import (
 // no third-party purge module required, and the agent (root) can purge any
 // exact URL in microseconds.
 
+// Encodings are the values $slip_enc takes in the rendered nginx config, and
+// so the suffixes one page can be stored under: plain, and gzip, which is the
+// one every browser gets. A purge must remove each of them.
+var Encodings = []string{"", ".gz"}
+
 // CacheKey builds the cache key matching the rendered fastcgi_cache_key
-// "$scheme$request_method$host$request_uri".
-func CacheKey(scheme, method, host, requestURI string) string {
-	return scheme + method + host + requestURI
+// "$scheme$request_method$host$request_uri$slip_enc".
+func CacheKey(scheme, method, host, requestURI, encoding string) string {
+	return scheme + method + host + requestURI + encoding
 }
 
 // CacheFilePath returns the on-disk path of a cache entry for the given key
@@ -31,8 +36,8 @@ func CacheFilePath(cacheDir, key string) string {
 	return filepath.Join(cacheDir, l1, l2, h)
 }
 
-// PurgeURLs removes the cache entries for the given absolute URLs (both GET
-// variants, http and https hosts are derived from the URL itself). It
+// PurgeURLs removes the cache entries for the given absolute URLs (plain and
+// gzip copies, under both http and https). It
 // returns how many entries existed and were removed.
 func PurgeURLs(cacheDir string, urls []string) (int, error) {
 	removed := 0
@@ -45,11 +50,13 @@ func PurgeURLs(cacheDir string, urls []string) (int, error) {
 		// Purge both schemes: the cache key includes $scheme and a site can
 		// be warmed on either during redirects.
 		for _, scheme := range []string{"https", "http"} {
-			p := CacheFilePath(cacheDir, CacheKey(scheme, "GET", u.Host, requestURI))
-			if err := os.Remove(p); err == nil {
-				removed++
-			} else if !os.IsNotExist(err) {
-				return removed, fmt.Errorf("purge %s: %w", raw, err)
+			for _, enc := range Encodings {
+				p := CacheFilePath(cacheDir, CacheKey(scheme, "GET", u.Host, requestURI, enc))
+				if err := os.Remove(p); err == nil {
+					removed++
+				} else if !os.IsNotExist(err) {
+					return removed, fmt.Errorf("purge %s: %w", raw, err)
+				}
 			}
 		}
 	}

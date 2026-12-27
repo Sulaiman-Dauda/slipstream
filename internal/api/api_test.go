@@ -16,6 +16,7 @@ import (
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/state"
+	"github.com/slipstream-panel/slipstream/internal/version"
 )
 
 // fakeAgent implements AgentCaller with canned results per method.
@@ -947,5 +948,42 @@ func TestChangelogAnchorMatchesTheRenderedPage(t *testing.T) {
 		if got := anchorFor(tag); got != want {
 			t.Errorf("anchorFor(%q) = %q, want %q", tag, got, want)
 		}
+	}
+}
+
+// An upgrade swaps only the binaries, so the first tick on a new version must
+// re-render the sites, exactly once, and only when the agent is new as well.
+func TestConfigReappliedOncePerVersion(t *testing.T) {
+	s, agent, _ := testServer(t)
+	site, err := s.Store.CreateSite(state.Site{
+		Domain: "example.com", Type: state.SiteStatic, Profile: state.ProfileBalanced,
+		Engine: state.EngineNginx, Status: state.SiteActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.Status = state.SiteActive
+	if err := s.Store.UpdateSite(site); err != nil {
+		t.Fatal(err)
+	}
+	applied := func() (n int) {
+		for _, c := range agent.calls {
+			if c == rpc.MethodApplySiteConfig {
+				n++
+			}
+		}
+		return n
+	}
+
+	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: "older"}
+	s.applyConfigAfterUpgrade()
+	if n := applied(); n != 0 {
+		t.Fatalf("rendered %d times while the agent was still the old version", n)
+	}
+	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: version.Version}
+	s.applyConfigAfterUpgrade()
+	s.applyConfigAfterUpgrade()
+	if n := applied(); n != 1 {
+		t.Fatalf("rendered %d times, want once per version", n)
 	}
 }
