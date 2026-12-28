@@ -26,7 +26,7 @@ func (a *Agent) SweepCaches() {
 func (a *Agent) sweepCachesOnce() {
 	zones, _ := filepath.Glob(filepath.Join(a.Paths.NginxConfDir, "slipstream-cache-*.conf"))
 	for _, zone := range zones {
-		conf, err := os.ReadFile(zone)
+		conf, err := os.ReadFile(zone) //nolint:gosec // G304: globbed from the root-owned nginx directory
 		if err != nil {
 			continue
 		}

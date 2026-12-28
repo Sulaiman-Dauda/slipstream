@@ -1,6 +1,7 @@
 package velocity
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -178,16 +179,25 @@ func TestRemoveOlderThanDoesNotFollowSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-48 * time.Hour)
-	os.Chtimes(victim, old, old)
+	if err := os.Chtimes(victim, old, old); err != nil {
+		t.Fatal(err)
+	}
 	folder := filepath.Join(dir, "a")
-	os.Mkdir(folder, 0o755)
+	if err := os.Mkdir(folder, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	oldPage := func(name string) {
+		t.Helper()
+		p := filepath.Join(folder, name)
+		if err := errors.Join(os.WriteFile(p, nil, 0o600), os.Chtimes(p, old, old)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := range 3000 {
-		os.WriteFile(filepath.Join(folder, fmt.Sprintf("%05d", i)), nil, 0o600)
-		os.Chtimes(filepath.Join(folder, fmt.Sprintf("%05d", i)), old, old)
+		oldPage(fmt.Sprintf("%05d", i))
 	}
 	// Named to be visited last, so the swap below lands while the walk is inside.
-	os.WriteFile(filepath.Join(folder, "victim"), nil, 0o600)
-	os.Chtimes(filepath.Join(folder, "victim"), old, old)
+	oldPage("victim")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -196,10 +206,12 @@ func TestRemoveOlderThanDoesNotFollowSymlinks(t *testing.T) {
 				break
 			}
 		}
-		os.Rename(folder, filepath.Join(dir, "moved"))
-		os.Symlink(outside, folder)
+		if err := errors.Join(os.Rename(folder, filepath.Join(dir, "moved")), os.Symlink(outside, folder)); err != nil {
+			t.Error(err)
+		}
 	}()
-	RemoveOlderThan(dir, time.Hour)
+	// The swap under the walk may make it fail; only the file outside matters here.
+	_, _ = RemoveOlderThan(dir, time.Hour)
 	<-done
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatal("the sweep deleted a file outside the cache")

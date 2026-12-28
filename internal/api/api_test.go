@@ -1005,7 +1005,9 @@ func TestConfigAfterUpgradeRetriesOnlyTheFailure(t *testing.T) {
 	}
 	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: version.Version}
 	sites, _ := s.Store.ListSites()
-	s.Store.SetSetting(fmt.Sprintf("config_rendered_by_%d", sites[0].ID), version.Version)
+	if err := s.Store.SetSetting(fmt.Sprintf("config_rendered_by_%d", sites[0].ID), version.Version); err != nil {
+		t.Fatal(err)
+	}
 	count := func() (n int) {
 		for _, c := range agent.calls {
 			if c == rpc.MethodApplySiteConfig {

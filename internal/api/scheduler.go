@@ -99,14 +99,18 @@ func (s *Server) applyConfigAfterUpgrade() {
 			continue
 		}
 		for _, f := range res.Files {
-			s.Store.RecordManagedFile(f.Path, f.SHA256)
+			if err := s.Store.RecordManagedFile(f.Path, f.SHA256); err != nil {
+				s.Log.Error("recording a re-rendered file failed", "path", f.Path, "err", err)
+			}
 		}
 		if err := s.Store.SetSetting(siteKey(site.ID), version.Version); err != nil {
 			failed = true
 		}
 	}
 	if !failed {
-		s.Store.SetSetting(key, version.Version)
+		if err := s.Store.SetSetting(key, version.Version); err != nil {
+			s.Log.Error("recording the re-render after upgrade failed, will retry", "err", err)
+		}
 	}
 }
 

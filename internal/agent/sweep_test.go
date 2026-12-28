@@ -27,19 +27,23 @@ func TestSweepUsesTheRenderedLimitAndStaysInTheCacheRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		for p, body := range files {
-			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	page := func(dir, name string, age time.Duration) string {
 		p := filepath.Join(dir, name)
-		os.MkdirAll(dir, 0o755)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		when := time.Now().Add(-age)
-		os.Chtimes(p, when, when)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
 		return p
 	}
 	// Balanced: 10 minutes fresh plus 2 hours stale.
@@ -70,7 +74,7 @@ func TestPurgeRepeatsForAPageStoredJustAfter(t *testing.T) {
 			t.Fatal(err)
 		}
 		page := cachePathForTest(dir, "https://shop.example.com/product/")
-		if err := os.MkdirAll(filepath.Dir(page), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(page), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(page, []byte("old price"), 0o600); err != nil {
