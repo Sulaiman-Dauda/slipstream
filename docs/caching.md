@@ -18,10 +18,36 @@ A request bypasses the cache entirely if **any** of these is true:
 | Condition | Why |
 | --- | --- |
 | the method is `POST` | it changes something |
+| the request has an `Authorization` header | the page is for whoever signed in |
 | there is a query string | `?add-to-cart=`, `?s=search`, tracking parameters |
 | a login cookie is present | `wordpress_logged_in_`, `wp-postpass_`, `comment_author_` |
 | a cart cookie is present | `woocommerce_cart_hash`, `woocommerce_items_in_cart`, `wp_woocommerce_session_` |
 | the path is dynamic | `/wp-admin`, `/wp-login.php`, `/wp-cron.php`, `/xmlrpc.php`, `/wp-json/`, `/feed`, `/cart`, `/checkout`, `/my-account`, `/addons`, `/wc-api` |
+
+On `php` and `laravel` sites Slipstream cannot know the name of your login cookie, so **any** cookie
+skips the cache, except the ones set by Google Analytics and Ads, Meta, Microsoft Clarity and Ads, and
+Hotjar.
+
+A default Laravel site is therefore not cached. Its `web` routes set a session cookie on every response,
+and Laravel marks any response with no `Cache-Control` of its own as `no-cache, private`. To have a public
+route cached, take it out of the `web` group and give it a shareable header, for example with Laravel's
+`cache.headers:public` middleware.
+
+A page is also never **stored** if PHP's response says it is not for sharing:
+
+| Response | Why |
+| --- | --- |
+| it sends `Set-Cookie` | storing it would give one visitor's cookie to everyone after them |
+| `Cache-Control` has `no-store`, `no-cache` or `private` | the application marked it as personal |
+| `Vary` names anything but `Accept-Encoding` | the page differs per visitor in a way the cache key does not cover |
+
+These show as `MISS` on every request. If a public page never becomes a `HIT`, look for a plugin
+setting a cookie on it: `curl -s -o /dev/null -D - https://example.com/ | grep -i set-cookie`. Such a
+page is slower under load too: visitors asking for the same one at the same moment are sent to PHP one
+after another, each waiting up to 5 seconds. On WordPress sites a 404 is the exception to the
+`Cache-Control` row: WordPress marks them all `no-store`, and they are still held for 60 seconds so a
+scanner cannot start PHP for every missing URL. The lifetime in `Cache-Control` and
+`Expires` is ignored; how long a page is kept is the profile's TTL.
 
 Check any URL:
 
@@ -49,11 +75,14 @@ served to the wrong client. That single change took cached WooCommerce throughpu
 
 Three behaviours that matter when a popular page expires:
 
-- **Request coalescing** (`fastcgi_cache_lock`) — if 500 visitors hit an expired page at once, one
-  request regenerates it and the rest wait briefly for that result. Without this you get a
-  stampede: 500 simultaneous PHP renders on a box that can serve six.
+- **Request coalescing** (`fastcgi_cache_lock`, WordPress and WooCommerce sites): if 500 visitors hit an
+  expired page at once, one request regenerates it and the rest wait briefly for that result. Without
+  this you get a stampede: 500 simultaneous PHP renders on a box that can serve six.
 - **Stale-while-revalidate** — an expired page is served immediately from the stale copy while the
   refresh happens in the background. Visitors never wait for a regeneration.
+  If the refreshed page may no longer be stored, the old copy is still served, until it is purged or is
+  older than the profile's TTL plus its stale window: about 1 hour on Commerce, 2 on Balanced and 4
+  days on Maximum.
 - **Stale-if-error** — if PHP returns 500/503, times out or the upstream is down, the stale copy is
   served instead of an error page. A crashed PHP pool degrades to slightly-old content rather than
   an outage.
@@ -67,6 +96,14 @@ Publishing or updating a post purges that post's permalink, the home page, its p
 the feed, each of its categories and tags, the author archive and the year/month archives. A new
 comment purges only that post. Switching theme, activating or deactivating a plugin, editing a menu
 or saving the customiser purges everything, because those can change any page.
+
+Each purge removes both the plain and the gzip copy of the page, and takes effect at once.
+It runs again 5 seconds later, for a page PHP was already building from the old content. A page that
+takes longer than that to build can still store the old version until its TTL ends or the next purge.
+
+Changing a site's cache settings, or upgrading to a version that renders its nginx config differently,
+empties that site's cache. Each site is rendered once per version, so if you go back to an older version
+and then update to the same one again, apply each site's cache settings again yourself.
 
 Purge manually:
 

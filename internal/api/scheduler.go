@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/state"
+	"github.com/slipstream-panel/slipstream/internal/version"
 )
 
 // StartScheduler runs the panel's background maintenance loop: scheduled
@@ -37,6 +40,7 @@ func (s *Server) runSchedulerTick() {
 	}()
 	s.Store.PurgeExpiredAdminerSessions()
 	s.collectMetricSample()
+	s.applyConfigAfterUpgrade()
 	s.runScheduledBackups()
 	s.renewCertificatesIfDue()
 }
@@ -50,6 +54,64 @@ func (s *Server) collectMetricSample() {
 		CPUHeadroomPct: res.CPUHeadroomPct, MemHeadroomPct: res.MemHeadroomPct,
 		DiskHeadroomPct: res.DiskHeadroomPct, Load1: res.Load1,
 	})
+}
+
+// applyConfigAfterUpgrade re-renders every active site once per panel version.
+// An upgrade swaps the binaries and nothing else, so a fix in the rendered
+// nginx or PHP-FPM config would otherwise wait for the 12-hourly certificate
+// pass, which never runs on a server with no ACME email.
+func (s *Server) applyConfigAfterUpgrade() {
+	const key = "config_rendered_by"
+	siteKey := func(id int64) string { return fmt.Sprintf("%s_%d", key, id) }
+	if done, err := s.Store.GetSetting(key, ""); err != nil || done == version.Version {
+		return
+	}
+	// The agent does the rendering, so wait until it runs the new version too.
+	var status rpc.SystemStatusResult
+	if err := s.Agent.Call(rpc.MethodSystemStatus, nil, &status); err != nil || status.AgentVersion != version.Version {
+		return
+	}
+	sites, err := s.Store.ListSites()
+	if err != nil {
+		return
+	}
+	// Each site is recorded as it succeeds, so one that fails is tried again on
+	// the next tick without reloading PHP-FPM and nginx for the others.
+	failed := false
+	for _, listed := range sites {
+		if done, err := s.Store.GetSetting(siteKey(listed.ID), ""); err != nil || done == version.Version {
+			failed = failed || err != nil
+			continue
+		}
+		// Read again: the settings may have been changed while earlier sites rendered.
+		site, err := s.Store.GetSite(listed.ID)
+		if err != nil {
+			failed = failed || !errors.Is(err, state.ErrNotFound)
+			continue
+		}
+		if site.Status != state.SiteActive {
+			continue
+		}
+		var res rpc.ApplyResult
+		if err := s.Agent.Call(rpc.MethodApplySiteConfig, rpc.SiteRef{Site: site}, &res); err != nil {
+			s.Log.Error("re-render after upgrade failed, will retry", "site", site.Domain, "err", err)
+			failed = true
+			continue
+		}
+		for _, f := range res.Files {
+			if err := s.Store.RecordManagedFile(f.Path, f.SHA256); err != nil {
+				s.Log.Error("recording a re-rendered file failed", "path", f.Path, "err", err)
+			}
+		}
+		if err := s.Store.SetSetting(siteKey(site.ID), version.Version); err != nil {
+			failed = true
+		}
+	}
+	if !failed {
+		if err := s.Store.SetSetting(key, version.Version); err != nil {
+			s.Log.Error("recording the re-render after upgrade failed, will retry", "err", err)
+		}
+	}
 }
 
 // dueInterval maps a policy schedule to a minimum spacing between backups.

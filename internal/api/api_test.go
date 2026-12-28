@@ -16,6 +16,7 @@ import (
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/state"
+	"github.com/slipstream-panel/slipstream/internal/version"
 )
 
 // fakeAgent implements AgentCaller with canned results per method.
@@ -947,5 +948,84 @@ func TestChangelogAnchorMatchesTheRenderedPage(t *testing.T) {
 		if got := anchorFor(tag); got != want {
 			t.Errorf("anchorFor(%q) = %q, want %q", tag, got, want)
 		}
+	}
+}
+
+// An upgrade swaps only the binaries, so the first tick on a new version must
+// re-render the sites, exactly once, and only when the agent is new as well.
+func TestConfigReappliedOncePerVersion(t *testing.T) {
+	s, agent, _ := testServer(t)
+	site, err := s.Store.CreateSite(state.Site{
+		Domain: "example.com", Type: state.SiteStatic, Profile: state.ProfileBalanced,
+		Engine: state.EngineNginx, Status: state.SiteActive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.Status = state.SiteActive
+	if err := s.Store.UpdateSite(site); err != nil {
+		t.Fatal(err)
+	}
+	applied := func() (n int) {
+		for _, c := range agent.calls {
+			if c == rpc.MethodApplySiteConfig {
+				n++
+			}
+		}
+		return n
+	}
+
+	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: "older"}
+	s.applyConfigAfterUpgrade()
+	if n := applied(); n != 0 {
+		t.Fatalf("rendered %d times while the agent was still the old version", n)
+	}
+	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: version.Version}
+	s.applyConfigAfterUpgrade()
+	s.applyConfigAfterUpgrade()
+	if n := applied(); n != 1 {
+		t.Fatalf("rendered %d times, want once per version", n)
+	}
+}
+
+// A site whose render fails must be tried again, or it keeps the old config,
+// and the sites that succeeded must not be rendered with it.
+func TestConfigAfterUpgradeRetriesOnlyTheFailure(t *testing.T) {
+	s, agent, _ := testServer(t)
+	for _, d := range []string{"one.example.com", "two.example.com"} {
+		site, err := s.Store.CreateSite(state.Site{Domain: d, Type: state.SiteStatic,
+			Profile: state.ProfileBalanced, Engine: state.EngineNginx, Status: state.SiteActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		site.Status = state.SiteActive
+		if err := s.Store.UpdateSite(site); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agent.results[rpc.MethodSystemStatus] = rpc.SystemStatusResult{AgentVersion: version.Version}
+	sites, _ := s.Store.ListSites()
+	if err := s.Store.SetSetting(fmt.Sprintf("config_rendered_by_%d", sites[0].ID), version.Version); err != nil {
+		t.Fatal(err)
+	}
+	count := func() (n int) {
+		for _, c := range agent.calls {
+			if c == rpc.MethodApplySiteConfig {
+				n++
+			}
+		}
+		return n
+	}
+	agent.errs[rpc.MethodApplySiteConfig] = errors.New("nginx: configuration test failed")
+	s.applyConfigAfterUpgrade()
+	s.applyConfigAfterUpgrade()
+	if n := count(); n != 2 {
+		t.Fatalf("%d attempts after two failing ticks, want 2 (the failed site only)", n)
+	}
+	delete(agent.errs, rpc.MethodApplySiteConfig)
+	s.applyConfigAfterUpgrade()
+	s.applyConfigAfterUpgrade()
+	if n := count(); n != 3 {
+		t.Fatalf("%d attempts, want 3: one success, then nothing more", n)
 	}
 }

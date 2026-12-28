@@ -137,7 +137,7 @@ survive:
 | Change | Effect |
 | --- | --- |
 | `worker_connections` 768 → 4096, `worker_rlimit_nofile` 65535 | two workers at 768 capped the box at ~1,536 connections — exactly where a 2,000-connection flood produced 7,421 connect errors. Now **0 errors and +37% throughput** |
-| `open_file_cache` | static **+28%** (16,375 → 21,024 req/s); WAN static p99 512 ms → **97.6 ms** |
+| `open_file_cache` | static **+28%** (16,375 → 21,024 req/s); WAN static p99 512 ms → **97.6 ms**. Off for cached pages, where it kept serving a purged page for up to a minute. That costs about a quarter of peak: 67,000 → 49,000 req/s, two cores of a laptop over loopback |
 | Kernel tuning (somaxconn, backlogs, `tcp_tw_reuse`, no slow-start-after-idle) | the accept queue was overflowing under burst before any worker was busy |
 | FPM `emergency_restart`, `listen.backlog`, `rlimit_files` | a pool poisoned by crashing workers restarts itself instead of serving 502s |
 | **Pre-compressed page cache** | the single biggest win in the project's history: cached WooCommerce throughput 944 → 8,664 req/s, because a cache hit no longer pays for gzip |

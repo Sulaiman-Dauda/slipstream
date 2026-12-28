@@ -10,5 +10,5 @@ import (
 // the purge engine does.
 func cachePathForTest(cacheDir, raw string) string {
 	u, _ := url.Parse(raw)
-	return velocity.CacheFilePath(cacheDir, velocity.CacheKey("https", "GET", u.Host, u.RequestURI()))
+	return velocity.CacheFilePath(cacheDir, velocity.CacheKey("https", "GET", u.Host, u.RequestURI(), ""))
 }

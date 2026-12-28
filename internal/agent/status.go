@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/rpc"
 	"github.com/slipstream-panel/slipstream/internal/sysprobe"
@@ -54,17 +55,35 @@ func (a *Agent) PurgeCache(p rpc.PurgeParams) (rpc.PurgeResult, error) {
 		return rpc.PurgeResult{}, err
 	}
 	cacheDir := filepath.Join(a.Paths.CacheRoot, velocity.SanitizeCacheDirName(p.Site.Domain))
-	var removed int
-	var err error
-	if len(p.URLs) == 0 {
-		removed, err = velocity.PurgeAll(cacheDir)
-	} else {
-		removed, err = velocity.PurgeURLs(cacheDir, p.URLs)
-	}
+	removed, err := a.purge(cacheDir, p.URLs)
 	if err != nil {
 		return rpc.PurgeResult{}, err
 	}
 	return rpc.PurgeResult{Removed: removed}, nil
+}
+
+// repeatPurgeAfter is a variable so tests need not wait for it.
+var repeatPurgeAfter = velocity.RepeatPurgeAfter
+
+// purge empties the cache directory, or removes only the given URLs, now and
+// once more after repeatPurgeAfter.
+func (a *Agent) purge(cacheDir string, urls []string) (int, error) {
+	run := func() (int, error) {
+		if len(urls) == 0 {
+			return velocity.PurgeAll(cacheDir)
+		}
+		return velocity.PurgeURLs(cacheDir, urls)
+	}
+	removed, err := run()
+	if err != nil {
+		return removed, err
+	}
+	time.AfterFunc(repeatPurgeAfter, func() {
+		if _, err := run(); err != nil {
+			a.Log.Error("repeat cache purge failed", "dir", cacheDir, "err", err)
+		}
+	})
+	return removed, nil
 }
 
 // CheckDrift hashes every managed file and reports the ones that changed

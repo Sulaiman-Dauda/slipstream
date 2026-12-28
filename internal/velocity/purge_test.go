@@ -1,16 +1,19 @@
 package velocity
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/slipstream-panel/slipstream/internal/state"
 )
 
 func TestCacheFilePathLayout(t *testing.T) {
 	// levels=1:2 → …/<last-1-char>/<prev-2-chars>/<md5hex>
-	key := CacheKey("https", "GET", "example.com", "/hello/")
+	key := CacheKey("https", "GET", "example.com", "/hello/", "")
 	p := CacheFilePath("/var/cache/slipstream/example.com", key)
 
 	dir1 := filepath.Base(filepath.Dir(filepath.Dir(p)))
@@ -30,7 +33,7 @@ func TestCacheFilePathLayout(t *testing.T) {
 func TestPurgeURLs(t *testing.T) {
 	dir := t.TempDir()
 	url := "https://example.com/2026/07/big-post/"
-	p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/2026/07/big-post/"))
+	p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/2026/07/big-post/", ""))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +63,29 @@ func TestPurgeURLs(t *testing.T) {
 	}
 }
 
+// Browsers all send Accept-Encoding: gzip, so the copy they are served is the
+// ".gz" one. A purge that misses it leaves the old page up for every visitor.
+func TestPurgeURLsRemovesEveryEncoding(t *testing.T) {
+	dir := t.TempDir()
+	for _, enc := range Encodings {
+		p := CacheFilePath(dir, CacheKey("https", "GET", "example.com", "/product/", enc))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("old price"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := PurgeURLs(dir, []string{"https://example.com/product/"})
+	if err != nil || removed != 2 {
+		t.Fatalf("removed = %d, err = %v; want both the plain and the gzip copy gone", removed, err)
+	}
+}
+
 func TestPurgeAll(t *testing.T) {
 	dir := t.TempDir()
 	for _, uri := range []string{"/a/", "/b/", "/c/"} {
-		p := CacheFilePath(dir, CacheKey("https", "GET", "x.com", uri))
+		p := CacheFilePath(dir, CacheKey("https", "GET", "x.com", uri, ""))
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte("x"), 0o644)
 	}
@@ -99,5 +121,99 @@ func TestPolicyBypassRules(t *testing.T) {
 	site.Config.CacheEnabled = false
 	if PolicyFor(site).Enabled {
 		t.Error("disabled cache must yield disabled policy")
+	}
+}
+
+// A page nginx keeps serving stale is only bounded by its age on disk.
+func TestRemoveOlderThan(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, "a", "bc", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("page"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(p, when, when); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	old, fresh := write("old", 2*time.Hour), write("fresh", 30*time.Minute)
+	if n, err := RemoveOlderThan(dir, time.Hour); err != nil || n != 1 {
+		t.Fatalf("removed %d, err %v; want 1", n, err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("the old page is still there")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("the fresh page was removed")
+	}
+	if _, err := RemoveOlderThan(filepath.Join(dir, "missing"), time.Hour); err != nil {
+		t.Errorf("a site with no cache yet: %v", err)
+	}
+}
+
+// A site not re-rendered since the upgrade still stores under the old key.
+func TestPurgeURLsRemovesUnversionedKeys(t *testing.T) {
+	dir := t.TempDir()
+	p := CacheFilePath(dir, "httpsGETexample.com/a/.gz")
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := PurgeURLs(dir, []string{"https://example.com/a/"}); err != nil || n != 1 {
+		t.Fatalf("removed %d, err %v; want 1", n, err)
+	}
+}
+
+// nginx's user owns the folders inside the cache, and the sweep runs as root.
+func TestRemoveOlderThanDoesNotFollowSymlinks(t *testing.T) {
+	outside, dir := t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	if err := os.WriteFile(victim, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(victim, old, old); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, "a")
+	if err := os.Mkdir(folder, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	oldPage := func(name string) {
+		t.Helper()
+		p := filepath.Join(folder, name)
+		if err := errors.Join(os.WriteFile(p, nil, 0o600), os.Chtimes(p, old, old)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3000 {
+		oldPage(fmt.Sprintf("%05d", i))
+	}
+	// Named to be visited last, so the swap below lands while the walk is inside.
+	oldPage("victim")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := os.Stat(filepath.Join(folder, "00000")); os.IsNotExist(err) {
+				break
+			}
+		}
+		if err := errors.Join(os.Rename(folder, filepath.Join(dir, "moved")), os.Symlink(outside, folder)); err != nil {
+			t.Error(err)
+		}
+	}()
+	// The swap under the walk may make it fail; only the file outside matters here.
+	_, _ = RemoveOlderThan(dir, time.Hour)
+	<-done
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatal("the sweep deleted a file outside the cache")
 	}
 }

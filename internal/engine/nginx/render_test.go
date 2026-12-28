@@ -1,6 +1,7 @@
 package nginx
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestWooCommerceVhost(t *testing.T) {
 	// Velocity Engine invariants — every one of these is a product claim.
 	for _, want := range []string{
 		"fastcgi_cache slip_7;",
-		`fastcgi_cache_key "$scheme$request_method$host$request_uri$slip_enc";`,
+		`fastcgi_cache_key "v2$scheme$request_method$host$request_uri$slip_enc";`,
 		"fastcgi_cache_lock on;",                 // request coalescing
 		"fastcgi_cache_use_stale updating error", // SWR + stale-if-error
 		"fastcgi_cache_background_update on;",
@@ -322,5 +323,87 @@ func TestCustomIncludeProxyAndEmpty(t *testing.T) {
 	}
 	if v := files["/etc/nginx/sites-enabled/app.example.com.conf"]; strings.Contains(v, "include ") {
 		t.Errorf("no include directory set, but vhost has an include:\n%s", v)
+	}
+}
+
+// Storing a response that sets a cookie gives one visitor's cookie to everyone
+// after them, and a page marked private or no-store must not be shared either.
+func TestPrivateResponsesAreNeverStored(t *testing.T) {
+	files := renderWoo(t)
+	vhost := files["/etc/nginx/sites-enabled/shop.example.com.conf"]
+	zone := files["/etc/nginx/conf.d/slipstream-cache-7.conf"]
+
+	for _, line := range strings.Split(vhost, "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "fastcgi_ignore_headers") &&
+			line != "fastcgi_ignore_headers Cache-Control Expires Vary;" {
+			t.Errorf("unexpected ignored headers, Set-Cookie must be respected: %s", line)
+		}
+	}
+	if want := "fastcgi_no_cache $slip_skip_7 $slip_nostore_7 $slip_vary_7;"; !strings.Contains(vhost, want) {
+		t.Errorf("vhost missing %q", want)
+	}
+	// Both variables must be defined in the site's own zone file: nginx refuses
+	// the whole configuration if a vhost uses one that no map defines.
+	for _, want := range []string{
+		`map "$upstream_status:$upstream_http_cache_control" $slip_nostore_7 {`,
+		`(no-store|no-cache|private)" 1;`,
+		"map $upstream_http_vary $slip_vary_7 {",
+	} {
+		if !strings.Contains(zone, want) {
+			t.Errorf("zone missing %q", want)
+		}
+	}
+}
+
+// The purge works out file names from the cache key, so every value nginx can
+// give $slip_enc has to be one the purge knows about.
+func TestPurgeKnowsEveryRenderedEncoding(t *testing.T) {
+	_, block, ok := strings.Cut(globalConf, "$slip_enc {")
+	if !ok {
+		t.Fatal("no $slip_enc map in the global config")
+	}
+	block, _, _ = strings.Cut(block, "}")
+	rendered := 0
+	for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
+		fields := strings.Fields(line)
+		value := strings.Trim(fields[len(fields)-1], `";`)
+		rendered++
+		if !slices.Contains(velocity.Encodings, value) {
+			t.Errorf("$slip_enc can be %q, which a purge never removes", value)
+		}
+	}
+	if rendered != len(velocity.Encodings) {
+		t.Errorf("nginx has %d encodings, the purge knows %d", rendered, len(velocity.Encodings))
+	}
+}
+
+// Slipstream knows WordPress's login cookies but not those of any other
+// application, so there any unknown cookie has to skip the cache.
+func TestUnknownCookiesSkipTheCacheOutsideWordPress(t *testing.T) {
+	for typ, want := range map[state.SiteType]bool{
+		state.SiteLaravel: true, state.SitePHP: true, state.SiteWordPress: false, state.SiteWooCommerce: false,
+	} {
+		site := wooSite()
+		site.Type = typ
+		files, err := Renderer{}.SiteFiles(engine.Input{Site: site, Policy: velocity.PolicyFor(site),
+			CacheDir: "/var/cache/slipstream/x", PHPSocket: "/run/x.sock"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vhost := files["/etc/nginx/sites-enabled/shop.example.com.conf"]
+		zone := files["/etc/nginx/conf.d/slipstream-cache-7.conf"]
+		if got := strings.Contains(vhost, "if ($slip_visitor_7)"); got != want {
+			t.Errorf("%s: skips on unknown cookies = %v, want %v", typ, got, want)
+		}
+		if got := strings.Contains(zone, "map $http_cookie $slip_visitor_7 {"); got != want {
+			t.Errorf("%s: visitor map defined = %v, want %v", typ, got, want)
+		}
+		// The lock and the shared 404 only suit WordPress.
+		if got := strings.Contains(vhost, "fastcgi_cache_lock on;"); got == want {
+			t.Errorf("%s: cache lock = %v", typ, got)
+		}
+		if got := strings.Contains(zone, `"~^404:" 0;`); got == want {
+			t.Errorf("%s: no-store 404s stored = %v", typ, got)
+		}
 	}
 }

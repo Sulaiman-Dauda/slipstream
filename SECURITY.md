@@ -5,8 +5,8 @@ compromise, so please read this before deploying it and before reporting an issu
 
 ## Current status — read this first
 
-Slipstream is a **release candidate**. It has had **no external security audit** and is not yet
-carrying production traffic anywhere.
+Slipstream is a **release candidate**. It has had **no external security audit**, and its
+production use so far is two client sites on one server, since August 2026.
 
 It has had one deliberate internal adversarial pass over the privileged surface, which found four
 real issues — all fixed, all verified on a live server, and all documented in
