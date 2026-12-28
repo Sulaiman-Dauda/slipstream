@@ -114,12 +114,29 @@ EOF
 add-apt-repository -y --remove ppa:ondrej/php
 rm -f /etc/apt/apt.conf.d/51slipstream-php-ppa
 apt-get update
-unattended-upgrade -v
+DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
+  -o Dpkg::Options::=--force-confold \
+  $(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'php*' | awk '$1=="ii"{print $2}')
 ```
 
-The last command installs the PHP update, and any Ubuntu security updates that are waiting, the same
-way the nightly run does. PHP-FPM restarts, which drops PHP requests in progress. Your `php.ini` and
-pool files are kept. Confirm with `php8.4 -v` and load a page from each site.
+The last command upgrades every PHP package together, so PHP-FPM restarts once. Pages that need PHP
+fail during that restart: about 5 seconds in our test. Do not use `unattended-upgrade` for this step.
+It upgrades in small batches and restarts PHP-FPM after each one, and in the same test pages failed on
+and off for 85 seconds. Your `php.ini` and pool files are kept. Confirm with `php8.4 -v` and load a
+page from each site.
+
+**PHP that takes 2 seconds to start.** PHP-FPM from this maintainer, old source and new, sends its
+package name and version to `telemetry.sury.org` each time it starts or reloads, and waits up to 2
+seconds for a reply. A server with broken IPv6, or a firewall that drops the reply, waits the full 2
+seconds. Check with `time php-fpm8.4 -t`. To skip the call, and the outdated-version warning it exists
+for, run this before the upgrade:
+
+```bash
+echo '127.0.0.1 telemetry.sury.org' >> /etc/hosts
+```
+
+**Going back.** Restore the snapshot. The old source still serves its last build, but without the
+December fixes.
 
 Ubuntu 26.04 uses Ubuntu's own PHP and needs none of this.
 
