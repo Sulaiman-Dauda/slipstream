@@ -81,6 +81,65 @@ Upgrading the OS packages underneath (nginx, PHP, MariaDB) is ordinary `apt` wor
 upgrade, check that the version you use is still installed — Slipstream refuses to provision a site
 against a PHP version with no FPM binary, and will tell you which versions are available.
 
+### Moving PHP to packages.sury.org
+
+Ubuntu 24.04 servers installed with v0.2.5 or earlier get PHP from `ppa:ondrej/php`, which stopped
+publishing 24.04 builds on 20 November 2026. They are missing the PHP security fixes released since.
+Updating the panel does not change this. Check with:
+
+```bash
+apt-cache policy php8.4-fpm    # a ppa.launchpadcontent.net line means the old source
+```
+
+As root, take a snapshot of the server first, then:
+
+```bash
+curl -fsSLo /tmp/sury-key.deb https://packages.sury.org/debsuryorg-archive-keyring.deb
+dpkg -i /tmp/sury-key.deb && rm /tmp/sury-key.deb
+
+cat > /etc/apt/sources.list.d/php.sources <<'EOF'
+Types: deb
+URIs: https://packages.sury.org/php/
+Suites: noble
+Components: main
+Signed-By: /usr/share/keyrings/debsuryorg-archive-keyring.gpg
+EOF
+
+cat > /etc/apt/apt.conf.d/51slipstream-php <<'EOF'
+Unattended-Upgrade::Origins-Pattern {
+        "origin=deb.sury.org,codename=${distro_codename}";
+};
+EOF
+
+add-apt-repository -y --remove ppa:ondrej/php
+rm -f /etc/apt/apt.conf.d/51slipstream-php-ppa
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
+  -o Dpkg::Options::=--force-confold \
+  $(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'php*' | awk '$1=="ii"{print $2}')
+```
+
+The last command upgrades every PHP package together, so PHP-FPM restarts once. Pages that need PHP
+fail during that restart: about 5 seconds in our test. Do not use `unattended-upgrade` for this step.
+It upgrades in small batches and restarts PHP-FPM after each one, and in the same test pages failed on
+and off for 85 seconds. Your `php.ini` and pool files are kept. Confirm with `php8.4 -v` and load a
+page from each site.
+
+**PHP that takes 2 seconds to start.** PHP-FPM from this maintainer, old source and new, sends its
+package name and version to `telemetry.sury.org` each time it starts or reloads, and waits up to 2
+seconds for a reply. A server with broken IPv6, or a firewall that drops the reply, waits the full 2
+seconds. Check with `time php-fpm8.4 -t`. To skip the call, and the outdated-version warning it exists
+for, run this before the upgrade:
+
+```bash
+echo '127.0.0.1 telemetry.sury.org' >> /etc/hosts
+```
+
+**Going back.** Restore the snapshot. The old source still serves its last build, but without the
+December fixes.
+
+Ubuntu 26.04 uses Ubuntu's own PHP and needs none of this.
+
 ## Drift
 
 ```bash
