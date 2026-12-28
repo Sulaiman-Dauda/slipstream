@@ -205,7 +205,7 @@ if [ "$st" = active ]; then
   pg=$(c -o /dev/null -w '%{http_code}' -X POST "$PANEL/api/sites/$FID/purge")
   check "cache purge accepted" "$pg" "200"
   # A purge of one URL must clear the gzip copy, whichever browser stored it.
-  fsget() { curl -sk --resolve "$FS:443:127.0.0.1" -H "Accept-Encoding: $1" -D - -o /dev/null "https://$FS/$2" | grep -io 'x-slipstream-cache: [A-Z]*' | awk '{print $2}'; }
+  fsget() { curl -sk --resolve "$FS:443:127.0.0.1" -H "Accept-Encoding: $1" -D - -o /dev/null "https://$FS/${2:-}" | grep -io 'x-slipstream-cache: [A-Z]*' | awk '{print $2}'; }
   fsget "gzip, deflate, br" >/dev/null
   check "one gzip copy serves every browser" "$(fsget "gzip, deflate, br, zstd")" "HIT"
   # Several hits first: nginx used to hold a busy page's deleted file open.
