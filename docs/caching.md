@@ -26,8 +26,12 @@ A request bypasses the cache entirely if **any** of these is true:
 
 On `php` and `laravel` sites Slipstream cannot know the name of your login cookie, so **any** cookie
 skips the cache, except the ones set by Google Analytics and Ads, Meta, Microsoft Clarity and Ads, and
-Hotjar. Laravel's `web` routes set a session cookie on every response, so
-they are not cached. A route outside that group that sets no cookie is.
+Hotjar.
+
+A default Laravel site is therefore not cached. Its `web` routes set a session cookie on every response,
+and Laravel marks any response with no `Cache-Control` of its own as `no-cache, private`. To have a public
+route cached, take it out of the `web` group and give it a shareable header, for example with Laravel's
+`cache.headers:public` middleware.
 
 A page is also never **stored** if PHP's response says it is not for sharing:
 
@@ -98,7 +102,8 @@ It runs again 5 seconds later, for a page PHP was already building from the old 
 takes longer than that to build can still store the old version until its TTL ends or the next purge.
 
 Changing a site's cache settings, or upgrading to a version that renders its nginx config differently,
-empties that site's cache.
+empties that site's cache. Each site is rendered once per version, so if you go back to an older version
+and then update to the same one again, apply each site's cache settings again yourself.
 
 Purge manually:
 

@@ -5,12 +5,15 @@ All notable changes to Slipstream are recorded here. This project follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-28
+
 ### Security
 
-- **The release binaries are built with go1.26.11.** go1.26.10 has GO-2026-6859: a race between
-  `http.MaxBytesReader` and the response headers can crash an HTTP/1 server. `panel-api` serves
-  HTTP/1 and wraps request bodies in `MaxBytesReader` for JSON and file uploads, so govulncheck
-  finds it reachable from `ListenAndServe` and `ServeTLS`.
+- **The release binaries are built with go1.26.12.** go1.26.10, used for v0.2.5, has GO-2026-6859: a
+  race between `http.MaxBytesReader` and the response headers can crash an HTTP/1 server. `panel-api`
+  serves HTTP/1 and wraps request bodies in `MaxBytesReader` for JSON and file uploads, so govulncheck
+  finds it reachable from `ListenAndServe` and `ServeTLS`. go1.26.12 also fixes three `net/http` faults
+  that Slipstream's code reaches (GO-2026-7049, GO-2026-7051 and GO-2026-7052).
 - **The page cache could give one visitor's session to another.** nginx was told to ignore `Set-Cookie`
   and `Cache-Control`, and only WordPress cookies made a request skip the cache. On a Laravel site the
   first visitor's session cookie was stored with the page, so if they were logged in, the next person
@@ -21,8 +24,15 @@ All notable changes to Slipstream are recorded here. This project follows
   seconds), requests with an `Authorization` header skip the cache, and so does any visitor with a
   cookie on PHP and Laravel sites, common analytics cookies apart. **On Laravel and PHP sites with a
   login, sign every user out after updating**, because a session shared earlier stays valid. A site
-  where every page sets a cookie will no longer be cached; `docs/caching.md` says how to find the
-  cause.
+  where every page sets a cookie will no longer be cached, and neither will a default Laravel site;
+  `docs/caching.md` says how to find the cause and how to cache a public Laravel route.
+- **PHP on Ubuntu 24.04 now comes from `packages.sury.org`.** `ppa:ondrej/php` has had no 24.04
+  build since 20 November 2026 and still offers PHP 8.4.28, so December's PHP security fixes never
+  reached servers using it, automatic updates or not. The new source is the same packager's own
+  repository and carries 8.4.29. New installs use it; servers installed earlier need the commands
+  under "Moving PHP to packages.sury.org" in `docs/operations.md`, because a panel update does not
+  touch apt. Ubuntu 26.04 uses Ubuntu's own PHP and is not affected. `scripts/e2e-verify.sh` now
+  compares PHP with php.net, since "no update pending" also passes when a repository has stopped.
 
 ### Added
 

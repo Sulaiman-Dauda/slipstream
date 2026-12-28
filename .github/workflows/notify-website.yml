@@ -1,6 +1,7 @@
-# Rebuilds slipstreampanel.com whenever the documentation changes. The site
-# pulls /docs from this repo at build time rather than keeping its own copy, so
-# a docs change here needs a build there.
+# Rebuilds slipstreampanel.com when a version is released. The site pulls /docs
+# from this repo's main branch at build time, so rebuilding on every merge would
+# publish instructions for features nobody can install yet. For a correction that
+# should not wait for a release, run this workflow by hand.
 #
 # This uses a Cloudflare Pages **deploy hook** rather than a GitHub personal
 # access token. The hook is a single secret URL that can do exactly one thing —
@@ -14,10 +15,7 @@ name: Rebuild the documentation site
 
 on:
   push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "README.md"
+    tags: ["v*"]
   workflow_dispatch:
 
 # Nothing here reads or writes repository contents.

@@ -13,9 +13,8 @@ Read this honestly before making claims in a commit message, an issue or the doc
   **Ubuntu 24.04** (PHP 8.4, nginx 1.24) and **26.04** (PHP 8.5, nginx 1.28);
   `scripts/e2e-verify.sh` **43/43 on both**; benchmarked head-to-head against CloudPanel on
   identical hardware.
-- **Not yet carrying real production traffic.** No third-party has run it, and it has had no
-  external security review. Its sibling [Windlass](https://github.com/Sulaiman-Dauda/windlass) is the one that is
-  live.
+- **Little production traffic.** It has served two client sites on one server since August 2026.
+  It has had no external security review.
 - **The defect discovery rate is still high.** 21 real bugs were found in roughly two weeks of
   deliberate pressure-testing, including an authorization bypass, a site-wipe path and a
   SQL-console bypass. That number is going down, but it is not yet low enough to describe this as
